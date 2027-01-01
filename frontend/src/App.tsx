@@ -1,9 +1,11 @@
-import React, { useState, useEffect } from 'react';
-import { AuthProvider, useAuth } from './context/AuthContext';
-import { VoiceAndAccessibilityProvider, useVoiceAndAccessibility } from './context/VoiceAndAccessibilityContext';
+import React, { useState, useEffect, useCallback } from 'react';
+import { AuthProvider } from './context/AuthContext';
+import { VoiceAndAccessibilityProvider } from './context/VoiceAndAccessibilityContext';
 import { Navbar } from './components/Navbar';
 import { BottomNav } from './components/BottomNav';
 import { VoiceAssistantOrb } from './components/VoiceAssistantOrb';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { WS_URL } from './services/api';
 
 // Pages
 import { LandingPage } from './pages/LandingPage';
@@ -31,11 +33,17 @@ interface Toast {
 }
 
 const AppContent: React.FC = () => {
-  const { user } = useAuth();
   const [currentPath, setCurrentPath] = useState<string>(() => {
     return window.location.hash ? window.location.hash.replace('#', '') : '/';
   });
   const [toasts, setToasts] = useState<Toast[]>([]);
+
+  const addToast = useCallback((toast: Toast) => {
+    setToasts((prev) => [...prev, toast]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== toast.id));
+    }, 6000);
+  }, []);
 
   // Hash router synchronization
   const navigate = (path: string) => {
@@ -53,14 +61,18 @@ const AppContent: React.FC = () => {
     return () => window.removeEventListener('hashchange', handleHashChange);
   }, []);
 
-  // Real-time WebSocket connection to FastAPI backend
+  // Real-time WebSocket connection to FastAPI backend (only when WS_URL is configured)
   useEffect(() => {
+    if (!WS_URL) return;
+
     let ws: WebSocket | null = null;
-    let reconnectTimeout: any = null;
+    let reconnectTimeout: ReturnType<typeof setTimeout> | null = null;
+    let isUnmounted = false;
 
     const connectWs = () => {
+      if (isUnmounted) return;
       try {
-        ws = new WebSocket('ws://127.0.0.1:8000/ws');
+        ws = new WebSocket(WS_URL);
         
         ws.onopen = () => {
           console.log("WebSocket connected to CIVIC AI backend");
@@ -89,28 +101,30 @@ const AppContent: React.FC = () => {
           }
         };
 
-        ws.onclose = () => {
-          reconnectTimeout = setTimeout(connectWs, 5000);
+        ws.onerror = () => {
+          ws?.close();
         };
-      } catch (err) {
-        reconnectTimeout = setTimeout(connectWs, 5000);
+
+        ws.onclose = () => {
+          if (!isUnmounted) {
+            reconnectTimeout = setTimeout(connectWs, 5000);
+          }
+        };
+      } catch {
+        if (!isUnmounted) {
+          reconnectTimeout = setTimeout(connectWs, 5000);
+        }
       }
     };
 
     connectWs();
 
     return () => {
+      isUnmounted = true;
       if (ws) ws.close();
       if (reconnectTimeout) clearTimeout(reconnectTimeout);
     };
-  }, []);
-
-  const addToast = (toast: Toast) => {
-    setToasts((prev) => [...prev, toast]);
-    setTimeout(() => {
-      setToasts((prev) => prev.filter((t) => t.id !== toast.id));
-    }, 6000);
-  };
+  }, [addToast]);
 
   // Route Resolver
   const renderRoute = () => {
@@ -207,11 +221,13 @@ const AppContent: React.FC = () => {
 
 export const App: React.FC = () => {
   return (
-    <AuthProvider>
-      <VoiceAndAccessibilityProvider>
-        <AppContent />
-      </VoiceAndAccessibilityProvider>
-    </AuthProvider>
+    <ErrorBoundary>
+      <AuthProvider>
+        <VoiceAndAccessibilityProvider>
+          <AppContent />
+        </VoiceAndAccessibilityProvider>
+      </AuthProvider>
+    </ErrorBoundary>
   );
 };
 

@@ -1,13 +1,47 @@
 import { BenefitScheme, Profile, ApplicationItem, DocumentItem, NotificationItem, AuditRecord, AdminAnalytics } from '../types';
 
-const API_BASE = 'http://127.0.0.1:8000/api';
+const isLocalHost =
+  typeof window !== 'undefined' &&
+  (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
+
+const ENV_API_BASE = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.trim().replace(/\/+$/, '');
+const ENV_WS_URL = (import.meta.env.VITE_WS_URL as string | undefined)?.trim();
+
+// Use VITE_API_BASE_URL when configured; otherwise only target local FastAPI when running locally.
+// On remote static deployments without a backend URL, fall back cleanly to the client-side demo store.
+export const API_BASE = ENV_API_BASE || (isLocalHost ? 'http://127.0.0.1:8000/api' : '');
+
+export const WS_URL =
+  ENV_WS_URL ||
+  (ENV_API_BASE
+    ? ENV_API_BASE.replace(/^https:\/\//i, 'wss://').replace(/^http:\/\//i, 'ws://').replace(/\/api$/i, '') + '/ws'
+    : isLocalHost
+      ? 'ws://127.0.0.1:8000/ws'
+      : '');
+
+export function getTtsUrl(text: string, lang: string): string | null {
+  if (!API_BASE) return null;
+  return `${API_BASE}/tts?text=${encodeURIComponent(text)}&lang=${lang}`;
+}
+
+function getStoredToken(): string {
+  try {
+    return localStorage.getItem('civic_token') || 'demo_token_priya';
+  } catch {
+    return 'demo_token_priya';
+  }
+}
 
 function getAuthHeader(): Record<string, string> {
-  const token = localStorage.getItem('civic_token') || 'demo_token_priya';
   return {
-    'Authorization': `Bearer ${token}`,
+    'Authorization': `Bearer ${getStoredToken()}`,
     'Content-Type': 'application/json'
   };
+}
+
+async function apiFetch(path: string, options?: RequestInit): Promise<Response | null> {
+  if (!API_BASE) return null;
+  return fetch(`${API_BASE}${path}`, options);
 }
 
 // -------------------------------------------------------------
@@ -333,14 +367,21 @@ export const api = {
   // Auth
   async login(identifier: string, password: string) {
     try {
-      const res = await fetch(`${API_BASE}/auth/login`, {
+      const res = await apiFetch('/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ identifier, password })
       });
-      if (res.ok) return await res.json();
-    } catch (e) {
-      // Fallback
+      if (res) {
+        if (res.ok) return await res.json();
+        const errBody = await res.json().catch(() => null);
+        throw new Error(errBody?.detail || 'Invalid email/phone or password.');
+      }
+    } catch (e: any) {
+      if (e instanceof Error && e.message && !/failed to fetch|networkerror|load failed/i.test(e.message)) {
+        throw e;
+      }
+      // Network unreachable -> fall back to client-side demo store
     }
 
     if (identifier.includes('admin')) {
@@ -351,56 +392,64 @@ export const api = {
 
   async register(data: { name: string; email?: string; phone?: string; password: string }) {
     try {
-      const res = await fetch(`${API_BASE}/auth/register`, {
+      const res = await apiFetch('/auth/register', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(data)
       });
-      if (res.ok) return await res.json();
-    } catch (e) {}
+      if (res) {
+        if (res.ok) return await res.json();
+        const errBody = await res.json().catch(() => null);
+        throw new Error(errBody?.detail || 'Registration failed.');
+      }
+    } catch (e: any) {
+      if (e instanceof Error && e.message && !/failed to fetch|networkerror|load failed/i.test(e.message)) {
+        throw e;
+      }
+    }
     return { token: 'token_new_user', user: { id: 'usr_new', name: data.name, role: 'CITIZEN' } };
   },
 
   async getMe() {
     try {
-      const res = await fetch(`${API_BASE}/auth/me`, { headers: getAuthHeader() });
-      if (res.ok) return await res.json();
-    } catch (e) {}
+      const res = await apiFetch('/auth/me', { headers: getAuthHeader() });
+      if (res?.ok) return await res.json();
+    } catch {}
     return { id: 'usr_priya_001', name: 'Priya Kumar', role: 'CITIZEN' };
   },
 
   // Profile
   async getProfile(): Promise<Profile> {
     try {
-      const res = await fetch(`${API_BASE}/profile`, { headers: getAuthHeader() });
-      if (res.ok) return await res.json();
-    } catch (e) {}
+      const res = await apiFetch('/profile', { headers: getAuthHeader() });
+      if (res?.ok) return await res.json();
+    } catch {}
     return MOCK_PROFILE;
   },
 
   async updateProfile(data: Partial<Profile>) {
     try {
-      const res = await fetch(`${API_BASE}/profile`, { method: 'PUT', headers: getAuthHeader(), body: JSON.stringify(data) });
-      if (res.ok) return await res.json();
-    } catch (e) {}
+      const res = await apiFetch('/profile', { method: 'PUT', headers: getAuthHeader(), body: JSON.stringify(data) });
+      if (res?.ok) return await res.json();
+    } catch {}
     return { status: 'success', opportunity_score: 78 };
   },
 
   async submitOnboarding(data: Record<string, any>) {
     try {
-      const res = await fetch(`${API_BASE}/profile/onboard`, { method: 'POST', headers: getAuthHeader(), body: JSON.stringify(data) });
-      if (res.ok) return await res.json();
-    } catch (e) {}
+      const res = await apiFetch('/profile/onboard', { method: 'POST', headers: getAuthHeader(), body: JSON.stringify(data) });
+      if (res?.ok) return await res.json();
+    } catch {}
     return { status: 'completed', opportunity_score: 78, tx_hash: '0x9a8f273b4012c8e192f801bc43a1' };
   },
 
   // Benefits
   async getBenefits(category?: string): Promise<BenefitScheme[]> {
     try {
-      const url = category && category !== 'ALL' ? `${API_BASE}/benefits?category=${encodeURIComponent(category)}` : `${API_BASE}/benefits`;
-      const res = await fetch(url, { headers: getAuthHeader() });
-      if (res.ok) return await res.json();
-    } catch (e) {}
+      const path = category && category !== 'ALL' ? `/benefits?category=${encodeURIComponent(category)}` : '/benefits';
+      const res = await apiFetch(path, { headers: getAuthHeader() });
+      if (res?.ok) return await res.json();
+    } catch {}
     if (category && category !== 'ALL') {
       return MOCK_SCHEMES.filter(s => s.category.toLowerCase().includes(category.toLowerCase()));
     }
@@ -409,9 +458,9 @@ export const api = {
 
   async getBenefitDetail(id: string): Promise<any> {
     try {
-      const res = await fetch(`${API_BASE}/benefits/${id}`, { headers: getAuthHeader() });
-      if (res.ok) return await res.json();
-    } catch (e) {}
+      const res = await apiFetch(`/benefits/${id}`, { headers: getAuthHeader() });
+      if (res?.ok) return await res.json();
+    } catch {}
     const sc = MOCK_SCHEMES.find(s => s.id === id) || MOCK_SCHEMES[0];
     const app = MOCK_APPLICATIONS.find(a => a.scheme_id === id);
     return {
@@ -427,9 +476,9 @@ export const api = {
   // Documents
   async getDocuments(): Promise<{ documents: DocumentItem[]; total_count: number; verified_count: number; document_readiness_score: number }> {
     try {
-      const res = await fetch(`${API_BASE}/documents`, { headers: getAuthHeader() });
-      if (res.ok) return await res.json();
-    } catch (e) {}
+      const res = await apiFetch('/documents', { headers: getAuthHeader() });
+      if (res?.ok) return await res.json();
+    } catch {}
     return {
       documents: MOCK_DOCUMENTS,
       total_count: MOCK_DOCUMENTS.length,
@@ -444,13 +493,13 @@ export const api = {
       formData.append('doc_type', docType);
       formData.append('doc_name', docName);
       if (file) formData.append('file', file);
-      const res = await fetch(`${API_BASE}/documents/upload`, {
+      const res = await apiFetch('/documents/upload', {
         method: 'POST',
-        headers: { 'Authorization': `Bearer ${localStorage.getItem('civic_token') || 'demo_token_priya'}` },
+        headers: { 'Authorization': `Bearer ${getStoredToken()}` },
         body: formData
       });
-      if (res.ok) return await res.json();
-    } catch (e) {}
+      if (res?.ok) return await res.json();
+    } catch {}
     const newDoc: DocumentItem = {
       id: `doc_${Date.now()}`,
       user_id: 'usr_priya_001',
@@ -468,29 +517,29 @@ export const api = {
   // Applications
   async getApplications(): Promise<ApplicationItem[]> {
     try {
-      const res = await fetch(`${API_BASE}/applications`, { headers: getAuthHeader() });
-      if (res.ok) return await res.json();
-    } catch (e) {}
+      const res = await apiFetch('/applications', { headers: getAuthHeader() });
+      if (res?.ok) return await res.json();
+    } catch {}
     return MOCK_APPLICATIONS;
   },
 
   async getApplicationDetail(id: string): Promise<ApplicationItem> {
     try {
-      const res = await fetch(`${API_BASE}/applications/${id}`, { headers: getAuthHeader() });
-      if (res.ok) return await res.json();
-    } catch (e) {}
+      const res = await apiFetch(`/applications/${id}`, { headers: getAuthHeader() });
+      if (res?.ok) return await res.json();
+    } catch {}
     return MOCK_APPLICATIONS.find(a => a.id === id) || MOCK_APPLICATIONS[0];
   },
 
   async submitApplication(schemeId: string, consent: boolean = true) {
     try {
-      const res = await fetch(`${API_BASE}/applications`, {
+      const res = await apiFetch('/applications', {
         method: 'POST',
         headers: getAuthHeader(),
         body: JSON.stringify({ scheme_id: schemeId, consent_acknowledged: consent })
       });
-      if (res.ok) return await res.json();
-    } catch (e) {}
+      if (res?.ok) return await res.json();
+    } catch {}
     const newApp: ApplicationItem = {
       id: `CIVIC-2026-${Math.floor(100000 + Math.random() * 900000)}`,
       scheme_id: schemeId,
@@ -517,9 +566,9 @@ export const api = {
   // Recovery
   async diagnoseApplication(appId: string) {
     try {
-      const res = await fetch(`${API_BASE}/applications/${appId}/diagnose`, { method: 'POST', headers: getAuthHeader() });
-      if (res.ok) return await res.json();
-    } catch (e) {}
+      const res = await apiFetch(`/applications/${appId}/diagnose`, { method: 'POST', headers: getAuthHeader() });
+      if (res?.ok) return await res.json();
+    } catch {}
     const app = MOCK_APPLICATIONS.find(a => a.id === appId) || MOCK_APPLICATIONS[0];
     return {
       diagnosis: app.diagnosis,
@@ -529,13 +578,13 @@ export const api = {
 
   async generateFollowUp(appId: string, recipientRole: string, language: string = 'en') {
     try {
-      const res = await fetch(`${API_BASE}/followup/generate`, {
+      const res = await apiFetch('/followup/generate', {
         method: 'POST',
         headers: getAuthHeader(),
         body: JSON.stringify({ application_id: appId, recipient_role: recipientRole, language })
       });
-      if (res.ok) return await res.json();
-    } catch (e) {}
+      if (res?.ok) return await res.json();
+    } catch {}
 
     const nowStr = new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
     if (language === 'ta') {
@@ -558,13 +607,13 @@ export const api = {
 
   async generateGrievance(appId: string, targetAuthority: string) {
     try {
-      const res = await fetch(`${API_BASE}/grievance/generate`, {
+      const res = await apiFetch('/grievance/generate', {
         method: 'POST',
         headers: getAuthHeader(),
         body: JSON.stringify({ application_id: appId, target_authority: targetAuthority })
       });
-      if (res.ok) return await res.json();
-    } catch (e) {}
+      if (res?.ok) return await res.json();
+    } catch {}
 
     const nowStr = new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
     return {
@@ -579,9 +628,9 @@ export const api = {
   // Blockchain Audit Ledger
   async getAuditLedger(): Promise<{ network: string; smart_contract: string; security_guarantee: string; records: AuditRecord[] }> {
     try {
-      const res = await fetch(`${API_BASE}/audit`, { headers: getAuthHeader() });
-      if (res.ok) return await res.json();
-    } catch (e) {}
+      const res = await apiFetch('/audit', { headers: getAuthHeader() });
+      if (res?.ok) return await res.json();
+    } catch {}
     return {
       network: 'Demo Blockchain Network (EVM Development Ledger)',
       smart_contract: 'CivicAuditLedger.sol (0x71C...49D)',
@@ -592,9 +641,9 @@ export const api = {
 
   async verifyAuditRecord(txHash: string) {
     try {
-      const res = await fetch(`${API_BASE}/audit/verify/${txHash}`);
-      if (res.ok) return await res.json();
-    } catch (e) {}
+      const res = await apiFetch(`/audit/verify/${txHash}`);
+      if (res?.ok) return await res.json();
+    } catch {}
     return {
       verified: true,
       tx_hash: txHash,
@@ -611,25 +660,25 @@ export const api = {
   // Consent & Privacy
   async getConsent() {
     try {
-      const res = await fetch(`${API_BASE}/consent`, { headers: getAuthHeader() });
-      if (res.ok) return await res.json();
-    } catch (e) {}
+      const res = await apiFetch('/consent', { headers: getAuthHeader() });
+      if (res?.ok) return await res.json();
+    } catch {}
     return { consent_profile: 1, consent_documents: 1, consent_matching: 1, consent_diagnosis: 1, consent_blockchain: 1 };
   },
 
   async updateConsent(data: Record<string, boolean>) {
     try {
-      const res = await fetch(`${API_BASE}/consent`, { method: 'POST', headers: getAuthHeader(), body: JSON.stringify(data) });
-      if (res.ok) return await res.json();
-    } catch (e) {}
+      const res = await apiFetch('/consent', { method: 'POST', headers: getAuthHeader(), body: JSON.stringify(data) });
+      if (res?.ok) return await res.json();
+    } catch {}
     return { status: 'updated', blockchain_tx: '0x9a8f273b4012c8e192f801bc43a1' };
   },
 
   async exportData() {
     try {
-      const res = await fetch(`${API_BASE}/data/export`, { headers: getAuthHeader() });
-      if (res.ok) return await res.json();
-    } catch (e) {}
+      const res = await apiFetch('/data/export', { headers: getAuthHeader() });
+      if (res?.ok) return await res.json();
+    } catch {}
     return {
       export_metadata: { platform: 'CIVIC AI', format: 'Citizen Portable Data Archive (JSON)', generated_at: new Date().toISOString() },
       user_profile: MOCK_PROFILE,
@@ -640,38 +689,38 @@ export const api = {
 
   async requestDataDeletion() {
     try {
-      const res = await fetch(`${API_BASE}/data/delete`, { method: 'POST', headers: getAuthHeader() });
-      if (res.ok) return await res.json();
-    } catch (e) {}
+      const res = await apiFetch('/data/delete', { method: 'POST', headers: getAuthHeader() });
+      if (res?.ok) return await res.json();
+    } catch {}
     return { status: 'deletion_scheduled', grace_period_days: 14 };
   },
 
   // Notifications
   async getNotifications(): Promise<NotificationItem[]> {
     try {
-      const res = await fetch(`${API_BASE}/notifications`, { headers: getAuthHeader() });
-      if (res.ok) return await res.json();
-    } catch (e) {}
+      const res = await apiFetch('/notifications', { headers: getAuthHeader() });
+      if (res?.ok) return await res.json();
+    } catch {}
     return MOCK_NOTIFICATIONS;
   },
 
   async markNotificationRead(id: string) {
     try {
-      await fetch(`${API_BASE}/notifications/${id}/read`, { method: 'POST', headers: getAuthHeader() });
-    } catch (e) {}
+      await apiFetch(`/notifications/${id}/read`, { method: 'POST', headers: getAuthHeader() });
+    } catch {}
     return { status: 'marked_read' };
   },
 
   // AI Assistant & Voice
   async sendAssistantMessage(message: string, language: string = 'en') {
     try {
-      const res = await fetch(`${API_BASE}/assistant/chat`, {
+      const res = await apiFetch('/assistant/chat', {
         method: 'POST',
         headers: getAuthHeader(),
         body: JSON.stringify({ message, language })
       });
-      if (res.ok) return await res.json();
-    } catch (e) {}
+      if (res?.ok) return await res.json();
+    } catch {}
 
     const msg = message.toLowerCase();
     const isTa = language === 'ta' || /[\u0B80-\u0BFF]/.test(message);
@@ -731,13 +780,13 @@ export const api = {
 
   async sendVoiceCommand(command: string, language: string = 'en') {
     try {
-      const res = await fetch(`${API_BASE}/voice/command`, {
+      const res = await apiFetch('/voice/command', {
         method: 'POST',
         headers: getAuthHeader(),
         body: JSON.stringify({ command, language })
       });
-      if (res.ok) return await res.json();
-    } catch (e) {}
+      if (res?.ok) return await res.json();
+    } catch {}
 
     const cmd = command.toLowerCase();
     const isTa = language === 'ta' || /[\u0B80-\u0BFF]/.test(command);
@@ -760,17 +809,17 @@ export const api = {
   // Admin Analytics
   async getAdminAnalytics(): Promise<AdminAnalytics> {
     try {
-      const res = await fetch(`${API_BASE}/admin/analytics`, { headers: getAuthHeader() });
-      if (res.ok) return await res.json();
-    } catch (e) {}
+      const res = await apiFetch('/admin/analytics', { headers: getAuthHeader() });
+      if (res?.ok) return await res.json();
+    } catch {}
     return MOCK_ANALYTICS;
   },
 
   async getAdminInsights() {
     try {
-      const res = await fetch(`${API_BASE}/admin/insights`, { headers: getAuthHeader() });
-      if (res.ok) return await res.json();
-    } catch (e) {}
+      const res = await apiFetch('/admin/insights', { headers: getAuthHeader() });
+      if (res?.ok) return await res.json();
+    } catch {}
     return {
       generated_at: new Date().toISOString(),
       ai_policy_insights: [

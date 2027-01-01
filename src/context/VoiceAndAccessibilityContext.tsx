@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
 import { Language } from '../types';
-import { api } from '../services/api';
+import { api, getTtsUrl } from '../services/api';
 
 interface VoiceContextType {
   language: Language;
@@ -22,12 +22,28 @@ interface VoiceContextType {
 
 const VoiceAndAccessibilityContext = createContext<VoiceContextType | undefined>(undefined);
 
+function safeGetStorage(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function safeSetStorage(key: string, value: string): void {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // Ignore storage errors in restricted browsing modes
+  }
+}
+
 export const VoiceAndAccessibilityProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [language, setLanguageState] = useState<Language>(
-    (localStorage.getItem('civic_lang') as Language) || 'en'
+    (safeGetStorage('civic_lang') as Language) || 'en'
   );
   const [isHighContrast, setIsHighContrast] = useState<boolean>(
-    localStorage.getItem('civic_high_contrast') === 'true'
+    safeGetStorage('civic_high_contrast') === 'true'
   );
   const [fontSize, setFontSizeState] = useState<'normal' | 'large' | 'xlarge'>('normal');
 
@@ -38,13 +54,13 @@ export const VoiceAndAccessibilityProvider: React.FC<{ children: React.ReactNode
 
   const setLanguage = (lang: Language) => {
     setLanguageState(lang);
-    localStorage.setItem('civic_lang', lang);
+    safeSetStorage('civic_lang', lang);
   };
 
   const toggleHighContrast = () => {
     setIsHighContrast(prev => {
       const next = !prev;
-      localStorage.setItem('civic_high_contrast', String(next));
+      safeSetStorage('civic_high_contrast', String(next));
       if (next) {
         document.body.classList.add('high-contrast');
       } else {
@@ -145,9 +161,14 @@ export const VoiceAndAccessibilityProvider: React.FC<{ children: React.ReactNode
     const hasTamilChars = /[\u0B80-\u0BFF]/.test(cleanText);
     const targetLang: Language = langOverride || (hasTamilChars ? 'ta' : language);
 
-    // Use our high-fidelity natural TTS endpoint
+    // Use our high-fidelity natural TTS endpoint when a backend is configured
+    const audioUrl = getTtsUrl(cleanText.slice(0, 480), targetLang);
+    if (!audioUrl) {
+      fallbackSpeechSynthesis(cleanText, targetLang);
+      return;
+    }
+
     try {
-      const audioUrl = `http://127.0.0.1:8000/api/tts?text=${encodeURIComponent(cleanText.slice(0, 480))}&lang=${targetLang}`;
       const audio = new Audio(audioUrl);
       audioPlayerRef.current = audio;
 
